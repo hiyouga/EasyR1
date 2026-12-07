@@ -37,7 +37,13 @@ from ..single_controller.base import Worker
 from ..single_controller.ray import RayClassWithInitArgs, RayResourcePool, RayWorkerGroup
 from ..single_controller.ray.base import create_colocated_worker_cls
 from ..utils import torch_functional as VF
-from ..utils.checkpoint import CHECKPOINT_TRACKER, find_latest_ckpt, remove_obsolete_ckpt
+from ..utils.checkpoint import (
+    CHECKPOINT_TRACKER,
+    find_latest_ckpt,
+    is_best_ckpt,
+    load_checkpoint_tracker,
+    remove_obsolete_ckpt,
+)
 from ..utils.logger import Tracker
 from ..utils.py_functional import convert_dict_to_str, timer, unflatten_dict
 from ..utils.seqlen_balancing import get_seqlen_balanced_partitions, log_seqlen_unbalance
@@ -181,9 +187,10 @@ class RayPPOTrainer:
         self.reward_fn = reward_fn
         self.val_reward_fn = val_reward_fn
 
-        self.val_reward_score = 0.0
-        self.best_val_reward_score = -1.0
-        self.best_global_step = None
+        self.val_reward_score: Optional[float] = None
+        self.val_reward_step: Optional[int] = None  # the global step at which `val_reward_score` was computed
+        self.best_val_reward_score: Optional[float] = None
+        self.best_global_step: Optional[int] = None
 
         self.hybrid_engine = config.worker.hybrid_engine
         self.role_worker_mapping = role_worker_mapping
@@ -307,7 +314,7 @@ class RayPPOTrainer:
 
     def _save_checkpoint(self) -> None:
         # path: {save_checkpoint_path}/global_step_{global_step}/{actor,critic}
-        if self.val_reward_score > self.best_val_reward_score:
+        if is_best_ckpt(self.global_step, self.val_reward_score, self.val_reward_step, self.best_val_reward_score):
             self.best_val_reward_score = self.val_reward_score
             self.best_global_step = self.global_step
 
@@ -331,7 +338,9 @@ class RayPPOTrainer:
 
         checkpointer_tracker_info = {
             "best_global_step": self.best_global_step,
-            "best_val_reward_score": round(self.best_val_reward_score, 4),
+            "best_val_reward_score": round(self.best_val_reward_score, 4)
+            if self.best_val_reward_score is not None
+            else None,
             "last_global_step": self.global_step,
             "last_actor_path": os.path.abspath(actor_path),
         }
@@ -343,15 +352,19 @@ class RayPPOTrainer:
         if self.config.trainer.load_checkpoint_path is not None:
             load_checkpoint_path = self.config.trainer.load_checkpoint_path
         elif self.config.trainer.find_last_checkpoint:
-            load_checkpoint_path, tracker_info = find_latest_ckpt(self.config.trainer.save_checkpoint_path)
-            if tracker_info is not None:
-                self.best_val_reward_score = tracker_info.get("best_val_reward_score", 0.0)
-                self.best_global_step = tracker_info.get("best_global_step", 0)
+            load_checkpoint_path, _ = find_latest_ckpt(self.config.trainer.save_checkpoint_path)
         else:
             load_checkpoint_path = None
 
         if load_checkpoint_path is None:
             return
+
+        # restore the best checkpoint of the save path whichever way we resume, otherwise the first save after
+        # resuming would take the current step as the best one and `remove_obsolete_ckpt` may delete the real one
+        tracker_info = load_checkpoint_tracker(self.config.trainer.save_checkpoint_path)
+        if tracker_info is not None:
+            self.best_val_reward_score = tracker_info.get("best_val_reward_score")
+            self.best_global_step = tracker_info.get("best_global_step")
 
         if "global_step_" not in load_checkpoint_path.strip(os.path.sep).split(os.path.sep)[-1]:
             raise ValueError("`load_checkpoint_path` should end with `global_step_*`.")
@@ -441,6 +454,7 @@ class RayPPOTrainer:
         self.actor_rollout_ref_wg.release_rollout_engine()
         self._maybe_log_val_generations(sample_inputs, sample_outputs, sample_labels, sample_scores)
         self.val_reward_score = torch.cat(reward_tensor_lst, dim=0).sum(-1).mean().item()
+        self.val_reward_step = self.global_step
         val_reward_metrics = {f"val/{key}_reward": value for key, value in reduce_metrics(reward_metrics_lst).items()}
         val_length_metrics = {f"val_{key}": value for key, value in reduce_metrics(length_metrics_lst).items()}
         print("Finish validation.")

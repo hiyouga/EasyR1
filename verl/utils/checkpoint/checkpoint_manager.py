@@ -115,18 +115,46 @@ def get_checkpoint_tracker_filename(root_path: str) -> str:
     return os.path.join(root_path, CHECKPOINT_TRACKER)
 
 
+def load_checkpoint_tracker(path: str) -> Optional[dict[str, Any]]:
+    """
+    Load the checkpoint tracker in the save path, return None if there is no tracker.
+    """
+    tracker_file = get_checkpoint_tracker_filename(path)
+    if not os.path.exists(tracker_file):
+        return None
+
+    with open(tracker_file, "rb") as f:
+        return json.load(f)
+
+
+def is_best_ckpt(
+    global_step: int,
+    val_reward_score: Optional[float],
+    val_reward_step: Optional[int],
+    best_val_reward_score: Optional[float],
+) -> bool:
+    """
+    Whether the checkpoint saved at `global_step` is the best one so far.
+
+    Only a validation score computed at `global_step` describes this checkpoint. A score from an earlier
+    validation (e.g., the one before training, or the last one when `save_freq` and `val_freq` differ)
+    belongs to other weights, so the checkpoint cannot be ranked and is never marked as the best one.
+    """
+    if val_reward_score is None or val_reward_step != global_step:
+        return False
+
+    return best_val_reward_score is None or val_reward_score > best_val_reward_score
+
+
 def find_latest_ckpt(
     path: str, directory_format: str = "global_step_{}"
 ) -> tuple[Optional[str], Optional[dict[str, Any]]]:
     """
     Find the latest checkpoint in the save path.
     """
-    tracker_file = get_checkpoint_tracker_filename(path)
-    if not os.path.exists(tracker_file):
+    checkpointer_tracker_info = load_checkpoint_tracker(path)
+    if checkpointer_tracker_info is None:
         return None, None
-
-    with open(tracker_file, "rb") as f:
-        checkpointer_tracker_info = json.load(f)
 
     ckpt_path = os.path.join(path, directory_format.format(checkpointer_tracker_info["last_global_step"]))
     if not os.path.exists(ckpt_path):
