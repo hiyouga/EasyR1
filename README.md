@@ -39,6 +39,7 @@ EasyR1 is efficient and scalable due to the design of **[HybirdEngine](https://a
   - RLOO
   - GSPO ![new](https://img.shields.io/badge/new-orange)
   - CISPO ![new](https://img.shields.io/badge/new-orange)
+  - SAPO ![new](https://img.shields.io/badge/new-orange)
 
 - Supported datasets
   - Any text, vision-text dataset in a [specific format](#custom-dataset)
@@ -56,7 +57,7 @@ EasyR1 is efficient and scalable due to the design of **[HybirdEngine](https://a
 - Python 3.9+
 - transformers>=4.54.0
 - flash-attn>=2.4.3
-- vllm>=0.8.3
+- vllm>=0.8.0
 
 We provide a [Dockerfile](./Dockerfile) to easily build environments.
 
