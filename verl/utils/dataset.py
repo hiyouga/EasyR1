@@ -18,7 +18,6 @@ from collections import defaultdict
 from io import BytesIO
 from typing import Any, Optional, Union
 
-import numpy as np
 import torch
 from datasets import load_dataset
 from jinja2 import Template
@@ -29,6 +28,7 @@ from torch.utils.data import Dataset
 from transformers import PreTrainedTokenizer, ProcessorMixin
 
 from . import torch_functional as VF
+from .py_functional import to_object_array
 
 
 def collate_fn(features: list[dict[str, Any]]) -> dict[str, Any]:
@@ -45,14 +45,37 @@ def collate_fn(features: list[dict[str, Any]]) -> dict[str, Any]:
         tensors[key] = torch.stack(value, dim=0)
 
     for key, value in non_tensors.items():
-        non_tensors[key] = np.array(value, dtype=object)
+        non_tensors[key] = to_object_array(value)
 
     return {**tensors, **non_tensors}
 
 
+def _resize_to_max_pixels(image: ImageObject, max_pixels: int) -> ImageObject:
+    if image.width * image.height <= max_pixels:
+        return image
+
+    resize_factor = math.sqrt(max_pixels / (image.width * image.height))
+    width = max(1, int(image.width * resize_factor))
+    height = max(1, int(image.height * resize_factor))
+    if width * height > max_pixels:
+        if width >= height:
+            width = max(1, max_pixels // height)
+        else:
+            height = max(1, max_pixels // width)
+
+    return image.resize((width, height))
+
+
 def process_image(
-    image: Union[dict[str, Any], ImageObject, str], min_pixels: Optional[int], max_pixels: Optional[int]
+    image: Union[dict[str, Any], ImageObject, str, bytes], min_pixels: Optional[int], max_pixels: Optional[int]
 ) -> ImageObject:
+    if min_pixels is not None and min_pixels <= 0:
+        raise ValueError(f"min_pixels must be positive, got {min_pixels}.")
+    if max_pixels is not None and max_pixels <= 0:
+        raise ValueError(f"max_pixels must be positive, got {max_pixels}.")
+    if min_pixels is not None and max_pixels is not None and min_pixels > max_pixels:
+        raise ValueError(f"min_pixels ({min_pixels}) must be <= max_pixels ({max_pixels}).")
+
     if isinstance(image, str):
         image = Image.open(image)
     elif isinstance(image, dict):
@@ -61,15 +84,16 @@ def process_image(
         image = Image.open(BytesIO(image))
 
     image.load()  # avoid "Too many open files" errors
-    if max_pixels is not None and (image.width * image.height) > max_pixels:
-        resize_factor = math.sqrt(max_pixels / (image.width * image.height))
-        width, height = int(image.width * resize_factor), int(image.height * resize_factor)
-        image = image.resize((width, height))
+    if max_pixels is not None:
+        image = _resize_to_max_pixels(image, max_pixels)
 
     if min_pixels is not None and (image.width * image.height) < min_pixels:
         resize_factor = math.sqrt(min_pixels / (image.width * image.height))
-        width, height = int(image.width * resize_factor), int(image.height * resize_factor)
+        width = max(1, math.ceil(image.width * resize_factor))
+        height = max(1, math.ceil(image.height * resize_factor))
         image = image.resize((width, height))
+        if max_pixels is not None:
+            image = _resize_to_max_pixels(image, max_pixels)
 
     if image.mode != "RGB":
         image = image.convert("RGB")
