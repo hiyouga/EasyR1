@@ -21,7 +21,7 @@ implement PPO
 from abc import ABC, abstractmethod
 from collections import defaultdict
 from enum import Enum
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, Union
 
 import numpy as np
 import torch
@@ -152,18 +152,16 @@ def compute_gae_advantage_return(
             shape: (bs, response_length)
 
     """
-    nextvalues = 0
-    lastgaelam = 0
+    nextvalues = torch.zeros_like(values[:, 0])
+    lastgaelam = torch.zeros_like(values[:, 0])
     advantages_reversed = []
     gen_len = token_level_rewards.shape[-1]
     for t in reversed(range(gen_len)):
         delta = token_level_rewards[:, t] + gamma * nextvalues - values[:, t]
         gaelam = delta + gamma * lam * lastgaelam
-
-        if response_mask[:, t]:  # skip values and TD-error on observation tokens
-            nextvalues = values[:, t]
-            lastgaelam = gaelam
-
+        mask_t = response_mask[:, t].bool()
+        nextvalues = torch.where(mask_t, values[:, t], nextvalues)
+        lastgaelam = torch.where(mask_t, gaelam, lastgaelam)
         advantages_reversed.append(lastgaelam)
 
     advantages = torch.stack(advantages_reversed[::-1], dim=1)
@@ -172,9 +170,24 @@ def compute_gae_advantage_return(
     return advantages, returns
 
 
+def _normalize_index(index: Union[torch.Tensor, np.ndarray, list]) -> list:
+    """Convert tensor/ndarray group indices to Python scalars so they hash by value."""
+    if isinstance(index, torch.Tensor):
+        return index.detach().cpu().tolist()
+
+    if isinstance(index, np.ndarray):
+        return index.tolist()
+
+    return index
+
+
 @register_adv_estimator(AdvantageEstimator.GRPO)
 def compute_grpo_outcome_advantage(
-    token_level_rewards: torch.Tensor, response_mask: torch.Tensor, index: torch.Tensor, eps: float = 1e-6, **kwargs
+    token_level_rewards: torch.Tensor,
+    response_mask: torch.Tensor,
+    index: Union[torch.Tensor, np.ndarray, list],
+    eps: float = 1e-6,
+    **kwargs,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """
     Compute advantage for GRPO, operating only on Outcome reward (with only one scalar reward for each response).
@@ -184,8 +197,8 @@ def compute_grpo_outcome_advantage(
             shape: (bs, response_length)
         response_mask: `(torch.Tensor)`
             shape: (bs, response_length)
-        index: `(torch.Tensor)`
-            shape: (bs,)
+        index: `(torch.Tensor | np.ndarray | list)`
+            shape: (bs,), group index for each response
         eps: `(float)`
             epsilon value to avoid division by zero
 
@@ -196,6 +209,7 @@ def compute_grpo_outcome_advantage(
             shape: (bs, response_length)
 
     """
+    index = _normalize_index(index)
     scores = token_level_rewards.sum(dim=-1)
     id2score = defaultdict(list)
     id2mean, id2std = {}, {}
@@ -218,7 +232,11 @@ def compute_grpo_outcome_advantage(
 
 @register_adv_estimator(AdvantageEstimator.GRPO_PASSK)
 def compute_grpo_passk_outcome_advantage(
-    token_level_rewards: torch.Tensor, response_mask: torch.Tensor, index: torch.Tensor, eps: float = 1e-6, **kwargs
+    token_level_rewards: torch.Tensor,
+    response_mask: torch.Tensor,
+    index: Union[torch.Tensor, np.ndarray, list],
+    eps: float = 1e-6,
+    **kwargs,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """
     Compute advantage for Pass@k using a GRPO-style outcome reward formulation.
@@ -231,8 +249,8 @@ def compute_grpo_passk_outcome_advantage(
             shape: (bs, response_length)
         response_mask: `(torch.Tensor)`
             shape: (bs, response_length)
-        index: `(torch.Tensor)`
-            shape: (bs,)
+        index: `(torch.Tensor | np.ndarray | list)`
+            shape: (bs,), group index for each response
         eps: `(float)`
             epsilon value to avoid division by zero
 
@@ -243,6 +261,7 @@ def compute_grpo_passk_outcome_advantage(
             shape: (bs, response_length)
 
     """
+    index = _normalize_index(index)
     scores = token_level_rewards.sum(dim=-1)
     advantages = torch.zeros_like(scores)
     id2score = defaultdict(list)
@@ -267,7 +286,10 @@ def compute_grpo_passk_outcome_advantage(
 
 @register_adv_estimator(AdvantageEstimator.RLOO)
 def compute_rloo_outcome_advantage(
-    token_level_rewards: torch.Tensor, response_mask: torch.Tensor, index: torch.Tensor, **kwargs
+    token_level_rewards: torch.Tensor,
+    response_mask: torch.Tensor,
+    index: Union[torch.Tensor, np.ndarray, list],
+    **kwargs,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """
     Compute advantage for RLOO based on https://arxiv.org/abs/2402.14740
@@ -277,8 +299,8 @@ def compute_rloo_outcome_advantage(
             shape: (bs, response_length)
         response_mask: `(torch.Tensor)`
             shape: (bs, response_length)
-        index: `(torch.Tensor)`
-            shape: (bs,)
+        index: `(torch.Tensor | np.ndarray | list)`
+            shape: (bs,), group index for each response
 
     Returns:
         advantages: `(torch.Tensor)`
@@ -287,6 +309,7 @@ def compute_rloo_outcome_advantage(
             shape: (bs, response_length)
 
     """
+    index = _normalize_index(index)
     scores = token_level_rewards.sum(dim=-1)
 
     id2score = defaultdict(list)
@@ -461,6 +484,15 @@ def compute_policy_loss(
             a float number indicating the mean entropy loss
 
     """
+    valid_loss_types = ("default", "gspo", "gspo_token", "cispo", "sapo")
+    if loss_type not in valid_loss_types:
+        raise ValueError(f"Unknown loss_type: {loss_type}. Supported types: {valid_loss_types}.")
+
+    if loss_type == "sapo" and (tau_positive <= 0 or tau_negative <= 0):
+        raise ValueError(
+            f"SAPO requires positive tau_positive and tau_negative, got {tau_positive} and {tau_negative}."
+        )
+
     negative_approx_kl = log_probs - old_log_probs
     if loss_type in ["gspo", "gspo_token"]:
         # compute sequence-level importance ratio
@@ -594,6 +626,6 @@ def compute_kl(
         return torch.clamp(kld, min=-10.0, max=10.0)
 
     if kl_penalty == "full":
-        return F.kl_div(ref_log_probs, log_probs, log_target=True, reduction="none").sum(-1)
+        return F.kl_div(ref_log_probs, log_probs, log_target=True, reduction="none")
 
     raise NotImplementedError(f"Unknown KL penalty: {kl_penalty}.")
