@@ -134,3 +134,12 @@ def timer(name: str, timing_raw: dict[str, float]):
         yield
 
     timing_raw[name] = timer.last
+
+
+def to_object_array(values: list[Any]) -> np.ndarray:
+    """Convert a list of per-sample values to a 1D object array without flattening nested sequences."""
+    array = np.empty(len(values), dtype=object)
+    for i, value in enumerate(values):
+        array[i] = value
+
+    return array
