@@ -14,7 +14,15 @@
 
 
 from .config import RolloutConfig
-from .vllm_rollout_spmd import vLLMRollout
 
 
 __all__ = ["RolloutConfig", "vLLMRollout"]
+
+
+def __getattr__(name: str):
+    if name == "vLLMRollout":
+        from .vllm_rollout_spmd import vLLMRollout
+
+        return vLLMRollout
+
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
