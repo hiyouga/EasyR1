@@ -17,6 +17,7 @@ import torch
 
 from verl.protocol import DataProto
 from verl.utils.seqlen_balancing import prepare_dynamic_batch, restore_dynamic_batch
+from verl.utils.torch_functional import get_response_mask, pad_2d_list_to_length
 
 
 def _create_random_mask(
@@ -63,6 +64,16 @@ def _create_random_mask(
             mask[i, index] = 0
 
     return mask
+
+
+def test_response_mask_excludes_padding_when_generation_stops_without_eos():
+    responses = [[8, 9], [7, 3, 9], [5, 6, 7, 8]]
+    lengths = torch.tensor([len(ids) for ids in responses])
+    expected = torch.tensor([[1, 1, 0, 0], [1, 1, 0, 0], [1, 1, 1, 1]], dtype=torch.int32)
+    for pad_token_id in (0, 2):
+        padded = pad_2d_list_to_length(responses, pad_token_id)
+        mask = get_response_mask(padded, eos_token_id=[2, 3], dtype=torch.int32, response_lengths=lengths)
+        torch.testing.assert_close(mask, expected)
 
 
 def test_dynamic_batch():

@@ -228,6 +228,7 @@ class vLLMRollout(BaseRollout):
                 use_tqdm=self.use_tqdm,
             )
             response_ids = [output.token_ids for completion in completions for output in completion.outputs]
+            response_lengths = torch.tensor([len(ids) for ids in response_ids], device=input_ids.device)
             response_ids = VF.pad_2d_list_to_length(
                 response_ids, self.pad_token_id, max_length=self.config.response_length
             ).to(input_ids.device)
@@ -253,7 +254,10 @@ class vLLMRollout(BaseRollout):
         response_position_ids = position_ids[..., -1:] + delta_position_id
         position_ids = torch.cat([position_ids, response_position_ids], dim=-1)
         response_mask = VF.get_response_mask(
-            response_ids=response_ids, eos_token_id=eos_token_id, dtype=attention_mask.dtype
+            response_ids=response_ids,
+            eos_token_id=eos_token_id,
+            dtype=attention_mask.dtype,
+            response_lengths=response_lengths,
         )
         attention_mask = torch.cat((attention_mask, response_mask), dim=-1)
 
