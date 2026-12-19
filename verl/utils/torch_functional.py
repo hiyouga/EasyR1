@@ -99,9 +99,12 @@ def masked_whiten(values: torch.Tensor, mask: torch.Tensor, eps: float = 1e-8) -
 
 
 def get_response_mask(
-    response_ids: torch.Tensor, eos_token_id: Union[int, List[int]] = 2, dtype: torch.dtype = torch.long
+    response_ids: torch.Tensor,
+    eos_token_id: Union[int, List[int]] = 2,
+    dtype: torch.dtype = torch.long,
+    response_lengths: Optional[torch.Tensor] = None,
 ):
-    """Get the mask for the response ids, the mask will be 0 after the first eos token.
+    """Include the first EOS, but never include padding beyond the unpadded response lengths.
 
     eos_token_id can be int or list: 1 or [1, 2].
     ```
@@ -119,8 +122,11 @@ def get_response_mask(
 
     response_mask = response_mask.long()
     response_mask = (torch.cumsum(response_mask, dim=1) - response_mask).bool()
-    response_mask = torch.logical_not(response_mask).to(dtype)
-    return response_mask
+    response_mask = torch.logical_not(response_mask)
+    if response_lengths is not None:
+        positions = torch.arange(response_ids.size(1), device=response_ids.device)
+        response_mask &= positions < response_lengths.unsqueeze(1)
+    return response_mask.to(dtype)
 
 
 def pad_2d_list_to_length(
