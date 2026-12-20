@@ -181,3 +181,66 @@ def test_union_tensor_dict():
     data2 = _get_data_proto({"obs": obs + 1, "rew": torch.randn(100)})
     with pytest.raises(ValueError):
         data1.union(data2)
+
+
+def test_index_select_empty_list():
+    data = _get_data_proto()
+    empty = data[[]]
+    assert len(empty) == 0
+    assert empty.batch["obs"].shape == (0,)
+    assert empty.non_tensor_batch["labels"].shape == (0,)
+
+    non_tensor_only = DataProto.from_dict(non_tensors={"labels": ["a", "b", "c"]})
+    empty_non_tensor = non_tensor_only[[]]
+    assert len(empty_non_tensor) == 0
+    assert empty_non_tensor.batch is None
+    assert empty_non_tensor.non_tensor_batch["labels"].shape == (0,)
+
+
+def test_select_and_pop_without_batch():
+    data = DataProto.from_dict(
+        non_tensors={"labels": ["a", "b"], "extra": [1, 2]},
+        meta_info={"p": 1, "q": 2},
+    )
+    selected = data.select(batch_keys=["obs"], non_tensor_batch_keys=["labels"], meta_info_keys=["p"])
+    assert selected.batch is None
+    assert selected.non_tensor_batch.keys() == {"labels"}
+    assert selected.meta_info == {"p": 1}
+
+    popped = data.pop(batch_keys=["obs"], non_tensor_batch_keys=["labels"], meta_info_keys=["p"])
+    assert popped.batch is None
+    assert popped.non_tensor_batch.keys() == {"labels"}
+    assert popped.meta_info == {"p": 1}
+    assert data.non_tensor_batch.keys() == {"extra"}
+    assert data.meta_info == {"q": 2}
+
+
+def test_union_with_none_batch():
+    non_tensor_only = DataProto.from_dict(non_tensors={"labels": ["a", "b"]}, meta_info={"m1": 1})
+    tensor_only = DataProto.from_dict(tensors={"obs": torch.tensor([1, 2])}, meta_info={"m2": 2})
+
+    merged1 = DataProto.from_dict(non_tensors={"labels": ["a", "b"]}, meta_info={"m1": 1}).union(tensor_only)
+    assert merged1.batch is not None
+    assert torch.equal(merged1.batch["obs"], torch.tensor([1, 2]))
+    assert list(merged1.non_tensor_batch["labels"]) == ["a", "b"]
+    assert merged1.meta_info == {"m1": 1, "m2": 2}
+
+    merged2 = DataProto.from_dict(tensors={"obs": torch.tensor([1, 2])}, meta_info={"m2": 2}).union(non_tensor_only)
+    assert merged2.batch is not None
+    assert torch.equal(merged2.batch["obs"], torch.tensor([1, 2]))
+    assert list(merged2.non_tensor_batch["labels"]) == ["a", "b"]
+
+    merged3 = DataProto.from_dict(non_tensors={"a": ["x", "y"]}).union(DataProto.from_dict(non_tensors={"b": [1, 2]}))
+    assert merged3.batch is None
+    assert merged3.non_tensor_batch.keys() == {"a", "b"}
+
+    mismatched_non_tensor = DataProto.from_dict(non_tensors={"labels": ["a", "b", "c"]})
+    with pytest.raises(AssertionError):
+        mismatched_non_tensor.union(tensor_only)
+
+
+def test_reorder_without_batch():
+    data = DataProto.from_dict(non_tensors={"labels": ["a", "b", "c"]})
+    data.reorder(torch.tensor([2, 0, 1]))
+    assert data.batch is None
+    assert list(data.non_tensor_batch["labels"]) == ["c", "a", "b"]

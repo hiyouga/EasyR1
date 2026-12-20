@@ -358,7 +358,7 @@ class DataProto:
             DataProto: the DataProto with the selected batch_keys and meta_info_keys
         """
         # TODO (zhangchi.usc1992) whether to copy
-        if batch_keys is not None:
+        if batch_keys is not None and self.batch is not None:
             batch_keys = tuple(filter(lambda k: k in self.batch, batch_keys))
             sub_batch = self.batch.select(*batch_keys)
         else:
@@ -395,7 +395,7 @@ class DataProto:
             DataProto: the DataProto containing the selected indices.
         """
         if isinstance(index, list):
-            index = np.array(index, dtype=bool if isinstance(index[0], bool) else np.int32)
+            index = np.array(index, dtype=bool if index and isinstance(index[0], bool) else np.int64)
         elif isinstance(index, torch.Tensor):
             index = index.detach().cpu().numpy()
 
@@ -441,8 +441,9 @@ class DataProto:
         meta_info_keys = meta_info_keys or []
 
         tensors = {}
-        for key in filter(lambda k: k in self.batch, batch_keys):
-            tensors[key] = self.batch.pop(key)
+        if self.batch is not None:
+            for key in filter(lambda k: k in self.batch, batch_keys):
+                tensors[key] = self.batch.pop(key)
 
         non_tensors = {}
         for key in filter(lambda k: k in self.non_tensor_batch, non_tensor_batch_keys):
@@ -496,9 +497,13 @@ class DataProto:
         Returns:
             DataProto: the DataProto after union
         """
-        self.batch = union_tensor_dict(self.batch, other.batch)
+        if self.batch is None:
+            self.batch = other.batch
+        elif other.batch is not None:
+            self.batch = union_tensor_dict(self.batch, other.batch)
         self.non_tensor_batch = union_numpy_dict(self.non_tensor_batch, other.non_tensor_batch)
         self.meta_info = union_two_dict(self.meta_info, other.meta_info)
+        self.check_consistency()
         return self
 
     def make_iterator(
@@ -609,8 +614,9 @@ class DataProto:
         """
         Note that this operation is in-place
         """
-        indices_np = indices.detach().numpy()
-        self.batch = self.batch[indices]
+        indices_np = indices.detach().cpu().numpy()
+        if self.batch is not None:
+            self.batch = self.batch[indices]
         self.non_tensor_batch = {key: value[indices_np] for key, value in self.non_tensor_batch.items()}
 
     def repeat(self, repeat_times: int, interleave: bool = True) -> "DataProto":
