@@ -31,7 +31,10 @@ if is_package_available("mlflow"):
 
 
 if is_package_available("tensorboard"):
-    from torch.utils.tensorboard import SummaryWriter
+    try:
+        from torch.utils.tensorboard import SummaryWriter
+    except Exception:
+        SummaryWriter = None  # type: ignore
 
 
 if is_package_available("wandb"):
@@ -64,15 +67,33 @@ class ConsoleLogger(Logger):
 class FileLogger(Logger):
     def __init__(self, config: dict[str, Any]) -> None:
         self.config = config
-        print(f"Initializing logging file to {config['trainer']['save_checkpoint_path']}.")
-        os.makedirs(config["trainer"]["save_checkpoint_path"], exist_ok=True)
-        with open(os.path.join(config["trainer"]["save_checkpoint_path"], "experiment_config.json"), "w") as f:
+        save_dir = config["trainer"]["save_checkpoint_path"]
+        print(f"Initializing logging file to {save_dir}.")
+        os.makedirs(save_dir, exist_ok=True)
+        with open(os.path.join(save_dir, "experiment_config.json"), "w") as f:
             json.dump(config, f, indent=2)
 
-        with open(os.path.join(config["trainer"]["save_checkpoint_path"], "experiment_log.jsonl"), "w") as f:
+        trainer_cfg = config.get("trainer", {})
+        log_path = os.path.join(save_dir, "experiment_log.jsonl")
+        gen_path = os.path.join(save_dir, "generations.log")
+        tracker_path = os.path.join(save_dir, "checkpoint_tracker.json")
+        is_resuming = bool(
+            trainer_cfg.get("load_checkpoint_path")
+            or (
+                trainer_cfg.get("find_last_checkpoint", False)
+                and (os.path.exists(tracker_path) or os.path.exists(log_path))
+            )
+        )
+        mode = "a" if is_resuming else "w"
+        if is_resuming:
+            print(
+                f"[FileLogger] Resuming detected in {save_dir}; preserving existing experiment_log.jsonl and generations.log."
+            )
+
+        with open(log_path, mode) as f:
             pass
 
-        with open(os.path.join(config["trainer"]["save_checkpoint_path"], "generations.log"), "w") as f:
+        with open(gen_path, mode) as f:
             pass
 
     def log(self, data: dict[str, Any], step: int) -> None:
