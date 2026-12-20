@@ -574,6 +574,11 @@ class RayPPOTrainer:
         self.global_step = 0
         main_tqdm = tqdm(range(self.training_steps), desc="Running step", position=0)
         val_metrics: Optional[dict[str, Any]] = None
+        watchdogs_enabled = os.getenv("EASYR1_DISABLE_WATCHDOGS", "0") != "1"
+        kl_abort_threshold = float(os.getenv("EASYR1_KL_ABORT_THRESHOLD", "3.0"))
+        baseline_val_sig: Optional[tuple[Any, Any]] = None
+        frozen_val_count = 0
+        high_kl_streak = 0
 
         # load checkpoint before doing anything
         self._load_checkpoint()
@@ -584,6 +589,7 @@ class RayPPOTrainer:
         if self.val_reward_fn is not None and self.config.trainer.val_before_train:
             val_metrics = self._validate()
             self.logger.log(data=val_metrics, step=self.global_step)
+            baseline_val_sig = (val_metrics.get("val/accuracy_reward"), val_metrics.get("val_response_length/mean"))
             if self.config.trainer.val_only:
                 return
 
@@ -679,6 +685,44 @@ class RayPPOTrainer:
                         val_metrics = self._validate()
 
                     metrics.update(val_metrics)
+                    if watchdogs_enabled and baseline_val_sig is not None:
+                        cur_sig = (val_metrics.get("val/accuracy_reward"), val_metrics.get("val_response_length/mean"))
+                        cur_kl = float(metrics.get("actor/kl_loss", 0.0))
+                        if cur_sig == baseline_val_sig and cur_kl > 0.05:
+                            frozen_val_count += 1
+                            print(
+                                f"[WATCHDOG] Validation signature unchanged vs baseline {cur_sig} "
+                                f"(kl_loss={cur_kl:.4f}, streak={frozen_val_count}/2).",
+                                flush=True,
+                            )
+                            if frozen_val_count >= 2:
+                                self.logger.log(data=metrics, step=self.global_step)
+                                self._save_checkpoint()
+                                raise RuntimeError(
+                                    f"[WATCHDOG] Online validation stayed frozen at {cur_sig} for {frozen_val_count} "
+                                    f"consecutive checks while actor/kl_loss={cur_kl:.4f}. Aborting to prevent stale off-policy collapse."
+                                )
+                        else:
+                            frozen_val_count = 0
+
+                if watchdogs_enabled and "actor/kl_loss" in metrics:
+                    cur_kl = float(metrics["actor/kl_loss"])
+                    if cur_kl > kl_abort_threshold:
+                        high_kl_streak += 1
+                        print(
+                            f"[WATCHDOG] High actor/kl_loss={cur_kl:.4f} > {kl_abort_threshold:.4f} "
+                            f"(streak={high_kl_streak}/3).",
+                            flush=True,
+                        )
+                        if high_kl_streak >= 3:
+                            self.logger.log(data=metrics, step=self.global_step)
+                            self._save_checkpoint()
+                            raise RuntimeError(
+                                f"[WATCHDOG] actor/kl_loss={cur_kl:.4f} exceeded threshold {kl_abort_threshold:.4f} "
+                                f"for {high_kl_streak} consecutive steps. Saved checkpoint and aborting."
+                            )
+                    else:
+                        high_kl_streak = 0
 
                 if self.config.trainer.save_freq > 0 and self.global_step % self.config.trainer.save_freq == 0:
                     with timer("save_checkpoint", timing_raw):

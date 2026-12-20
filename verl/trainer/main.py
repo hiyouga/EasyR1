@@ -13,6 +13,7 @@
 # limitations under the License.
 
 import json
+import os
 
 import ray
 from omegaconf import OmegaConf
@@ -101,17 +102,20 @@ def main():
     ppo_config.deep_post_init()
 
     if not ray.is_initialized():
-        runtime_env = {
-            "env_vars": {
-                "TOKENIZERS_PARALLELISM": "true",
-                "NCCL_DEBUG": "WARN",
-                "VLLM_LOGGING_LEVEL": "WARN",
-                "TORCH_NCCL_AVOID_RECORD_STREAMS": "1",
-                "PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:False",
-                "CUDA_DEVICE_MAX_CONNECTIONS": "1",
-                "VLLM_ALLREDUCE_USE_SYMM_MEM": "0",
-            }
+        env_vars = {
+            "TOKENIZERS_PARALLELISM": "true",
+            "NCCL_DEBUG": "WARN",
+            "VLLM_LOGGING_LEVEL": "WARN",
+            "TORCH_NCCL_AVOID_RECORD_STREAMS": "1",
+            "PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:False",
+            "CUDA_DEVICE_MAX_CONNECTIONS": "1",
+            "VLLM_ALLREDUCE_USE_SYMM_MEM": "0",
+            "VLLM_ENABLE_V1_MULTIPROCESSING": os.environ.get("VLLM_ENABLE_V1_MULTIPROCESSING", "0"),
         }
+        for key in ("USE_TF", "USE_FLAX", "TRANSFORMERS_NO_TF", "TRANSFORMERS_NO_FLAX"):
+            if key in os.environ:
+                env_vars[key] = os.environ[key]
+        runtime_env = {"env_vars": env_vars}
         ray.init(runtime_env=runtime_env)
 
     runner = Runner.remote()
