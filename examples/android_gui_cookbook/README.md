@@ -195,11 +195,14 @@ game_screenshots/
   "device_id": "101.43.137.83:5555",
   "timestamp": "20251123_143025",
   "total_rounds": 10,
+  "completed_rounds": 10,
   "final_score": 80,
   "model_type": "vllm",
   "model_name": "/path/to/model"
 }
 ```
+
+`total_rounds` 是目标轮数，`completed_rounds` 是脚本确认完成的轮数。尝试 20 次仍未完成时，保留最后一张截图，跳过识分并将 `final_score` 记为 `null`。完成全部轮次但识分失败时，该值也为 `null`。旧记录缺少 `completed_rounds`，无法据此判断是否完成。
 
 ---
 
