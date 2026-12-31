@@ -26,6 +26,8 @@ from vlm_client import VLMClient
 class GameAgent:
     """数字选择游戏 Agent"""
 
+    TOTAL_ROUNDS = 10
+
     def __init__(
         self, device_id: str, vlm_client: VLMClient, screenshot_dir: str = "game_screenshots", debug: bool = False
     ):
@@ -330,8 +332,8 @@ class GameAgent:
         return True
 
     def capture_final_score(self) -> Image.Image:
-        """捕获游戏结束时的最终得分截图"""
-        print(f"[{self.device_id}] 截取最终得分...")
+        """保存本局最后的画面，即使只完成了部分轮次。"""
+        print(f"[{self.device_id}] 截取本局最后的画面...")
         time.sleep(2.0)  # 等待游戏结束动画
 
         screenshot = self.controller.capture_screenshot()
@@ -342,7 +344,7 @@ class GameAgent:
         filepath = self.screenshot_dir / filename
         screenshot.save(filepath)
 
-        print(f"[{self.device_id}] 最终得分截图已保存: {filepath}")
+        print(f"[{self.device_id}] 本局最后的截图已保存: {filepath}")
 
         return screenshot
 
@@ -365,14 +367,21 @@ class GameAgent:
         time.sleep(3.0)  # 等待页面加载
         print(f"[{self.device_id}] 浏览器已刷新")
 
-    def save_results(self, final_screenshot: Image.Image, final_score: Optional[int] = None):
+    def save_results(
+        self,
+        final_screenshot: Image.Image,
+        final_score: Optional[int] = None,
+        *,
+        completed_rounds: Optional[int] = None,
+    ):
         """保存游戏结果到 JSON 文件"""
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
 
         result = {
             "device_id": self.device_id,
             "timestamp": timestamp,
-            "total_rounds": 10,
+            "total_rounds": self.TOTAL_ROUNDS,
+            "completed_rounds": completed_rounds,
             "final_score": final_score,
             "screenshot_dir": str(self.screenshot_dir),
             "final_screenshot": str(self.screenshot_dir / f"final_score_{timestamp}.png"),
@@ -407,7 +416,7 @@ class GameAgent:
         max_total_attempts = 20  # 最多尝试20次，避免无限循环
         total_attempts = 0
 
-        while completed_rounds < 10 and total_attempts < max_total_attempts:
+        while completed_rounds < self.TOTAL_ROUNDS and total_attempts < max_total_attempts:
             total_attempts += 1
 
             print(
@@ -425,32 +434,25 @@ class GameAgent:
                 continue
 
             # 轮次间等待
-            if completed_rounds < 10:
+            if completed_rounds < self.TOTAL_ROUNDS:
                 time.sleep(1.5)
 
-        if completed_rounds < 10:
-            print(f"\n⚠ [{self.device_id}] 警告: 未能完成10轮游戏，只完成了 {completed_rounds} 轮")
-
-        # 游戏结束，截取最终得分
+        # 保留最后一张截图，但不能把未完成时的当前分数当作最终得分。
         final_screenshot = self.capture_final_score()
-
-        # 使用VLM识别最终分数
-        print(f"[{self.device_id}] 识别最终分数...")
-        final_score = self.recognize_score(final_screenshot)
-
-        if final_score is not None:
-            print(f"\n{'=' * 60}")
-            print(f"[{self.device_id}] 🎉 最终得分: {final_score}")
-            print(f"{'=' * 60}\n")
+        final_score = None
+        if completed_rounds == self.TOTAL_ROUNDS:
+            print(f"[{self.device_id}] 识别最终分数...")
+            final_score = self.recognize_score(final_screenshot)
+            if final_score is None:
+                print(f"⚠ [{self.device_id}] 未能识别最终分数")
         else:
-            print(f"⚠ [{self.device_id}] 未能识别最终分数")
+            print(f"⚠ [{self.device_id}] 已达到尝试次数上限，游戏未完成，跳过最终分数识别")
 
         # 保存结果
-        self.save_results(final_screenshot, final_score)
+        self.save_results(final_screenshot, final_score, completed_rounds=completed_rounds)
 
         print(f"\n{'=' * 60}")
-        print(f"[{self.device_id}] 游戏完成！")
-        print(f"[{self.device_id}] 完成轮数: {completed_rounds}/10")
+        print(f"[{self.device_id}] 完成轮数: {completed_rounds}/{self.TOTAL_ROUNDS}")
         print(f"[{self.device_id}] 请手动刷新浏览器以开始下一局游戏")
         print(f"{'=' * 60}\n")
 
@@ -539,9 +541,10 @@ def main():
 
     # 打印总结
     print("\n" + "=" * 60)
-    print("所有游戏完成！")
+    print("游戏运行结束")
     print("=" * 60)
-    print(f"总共完成: {len(all_results)} 局游戏")
+    completed = sum(result["completed_rounds"] == result["total_rounds"] for result in all_results)
+    print(f"总共运行: {len(all_results)} 局游戏，完成: {completed} 局")
     print(f"涉及设备: {len(args.devices)} 个")
     print("\n结果文件已保存到各自的截图目录中")
 
