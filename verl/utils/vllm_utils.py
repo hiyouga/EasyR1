@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import os
 from importlib.metadata import version
 from typing import List
 
@@ -29,8 +30,14 @@ class TensorLoRARequest(LoRARequest):
 
 
 class VLLMHijack:
+    _hijacked: bool = False
+
     @staticmethod
     def hijack():
+        if VLLMHijack._hijacked:
+            return
+        os.environ.setdefault("VLLM_ENABLE_V1_MULTIPROCESSING", "0")
+
         def hijack__load_adapter(self, lora_request: TensorLoRARequest) -> LoRAModel:
             """
             based on vllm.lora.worker_manager.WorkerLoRAManager._load_adapter, support load adapter with lora tensors
@@ -85,6 +92,12 @@ class VLLMHijack:
                     embedding_padding_modules=self.embedding_padding_modules,
                     weights_mapper=hf_to_vllm_mapper,
                 )
+                if not getattr(lora, "loras", None):
+                    sample_keys = list(lora_tensors.keys())[:5] if lora_tensors else []
+                    raise RuntimeError(
+                        f"vLLM loaded 0 LoRA modules for id={lora_request.lora_int_id}! "
+                        f"Check hf_to_vllm_mapper and key prefixes. sample_keys={sample_keys}"
+                    )
             else:
                 lora = self._lora_model_cls.from_local_checkpoint(
                     lora_path,
@@ -128,3 +141,5 @@ class VLLMHijack:
                 )
 
             setattr(Qwen3VLForConditionalGeneration, "get_mm_mapping", hijack__get_mm_mapping)
+
+        VLLMHijack._hijacked = True

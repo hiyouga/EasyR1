@@ -115,12 +115,16 @@ class vLLMRollout(BaseRollout):
 
         lora_kwargs = kwargs.pop("lora_kwargs", {})
         self.lora_kwargs = lora_kwargs
+        self._lora_seen = False
 
         engine_kwargs = {}
         if processor is not None:  # only VLMs have processor
             engine_kwargs["disable_mm_preprocessor_cache"] = True
             if config.limit_images:
                 engine_kwargs["limit_mm_per_prompt"] = {"image": config.limit_images}
+
+        if self.lora_kwargs:
+            os.environ.setdefault("VLLM_ENABLE_V1_MULTIPROCESSING", "0")
 
         VLLMHijack.hijack()
 
@@ -212,12 +216,15 @@ class vLLMRollout(BaseRollout):
 
         lora_requests = None
         if self.lora_kwargs:
-            lora_int_ids = list(self.inference_engine.llm_engine.list_loras())
+            lora_int_ids = sorted(self.inference_engine.llm_engine.list_loras())
             if len(lora_int_ids) > 0:
-                lora_int_id = lora_int_ids[0]
+                self._lora_seen = True
+                lora_int_id = lora_int_ids[-1]
                 lora_requests = [
                     LoRARequest(lora_name=f"{lora_int_id}", lora_int_id=lora_int_id, lora_path="/simon-stub-path")
                 ] * batch_size
+            elif self._lora_seen:
+                raise RuntimeError("vLLM LoRA adapter unexpectedly disappeared after a prior sync.")
 
         # users can customize different sampling_params at different run
         with self.update_sampling_params(**prompts.meta_info):

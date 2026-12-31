@@ -14,13 +14,12 @@
 
 import inspect
 import re
-import time
 from dataclasses import asdict
 from typing import Iterable, Union
 
 import torch
 import torch.distributed as dist
-from peft import PeftModel, get_peft_model_state_dict
+from peft import PeftModel
 from torch.distributed._tensor import DTensor
 from torch.distributed.checkpoint.state_dict import get_model_state_dict
 from torch.distributed.device_mesh import DeviceMesh
@@ -55,6 +54,7 @@ class FSDPVLLMShardingManager(BaseShardingManager):
         self.use_param_offload = use_param_offload
         self.loaded = False
         self.is_lora = isinstance(self.module._fsdp_wrapped_module, PeftModel)
+        self._lora_sync_counter = 0
 
         self.world_size = dist.get_world_size()
         self.tp_size = vllm_ps.get_tensor_model_parallel_world_size()
@@ -99,10 +99,30 @@ class FSDPVLLMShardingManager(BaseShardingManager):
         for name, tensor in actor_weights.items():
             yield name, tensor.full_tensor() if isinstance(tensor, DTensor) else tensor
 
+    @staticmethod
+    def _normalize_lora_weight_key(module_name: str, lora_module_name: str) -> str:
+        clean_prefix = re.sub(r"(?:^|\.)_fsdp_wrapped_module(?=\.|$)", "", module_name).lstrip(".")
+        clean_suffix = re.sub(r"(?:^|\.)_fsdp_wrapped_module(?=\.|$)", "", lora_module_name).lstrip(".")
+        # Strip PEFT adapter name segment (e.g. ".lora_A.default.weight" -> ".lora_A.weight")
+        clean_suffix = re.sub(r"\.(lora_[AB]|lora_embedding_[AB])\.[^.]+\.(weight|bias)$", r".\1.\2", clean_suffix)
+        if clean_prefix.startswith("base_model.model."):
+            clean_prefix = clean_prefix[len("base_model.model.") :]
+        if clean_suffix.startswith("base_model.model."):
+            clean_suffix = clean_suffix[len("base_model.model.") :]
+        if clean_prefix and clean_suffix.startswith(clean_prefix + "."):
+            joined = clean_suffix
+        else:
+            joined = f"{clean_prefix}.{clean_suffix}" if clean_prefix else clean_suffix
+        return f"base_model.model.{joined}"
+
     def _collect_lora_weights(self) -> dict:
-        """Collect LoRA weights from each transformer layer."""
+        """Collect LoRA weights from each transformer layer.
+
+        Note: extracts LoRA tensors directly from each layer's state_dict instead of calling
+        get_peft_model_state_dict(peft_model, state_dict=layer_weights), because PEFT 0.22+
+        returns an empty dict when given layer-relative state_dict keys.
+        """
         lora_weights = {}
-        peft_model = getattr(self.module, "_fsdp_wrapped_module", self.module)
         for name, submodule in self.module.named_modules():
             # Transformer layers are typically named ...layers.N (numeric suffix).
             if not name.rsplit("layers.", 1)[-1].isdigit():
@@ -111,11 +131,11 @@ class FSDPVLLMShardingManager(BaseShardingManager):
             if self.use_param_offload:
                 load_fsdp_submodule(submodule)
 
-            peft_prefix = name.replace("_fsdp_wrapped_module.base_model.model.", "base_model.model.")
             layer_weights = get_model_state_dict(submodule)
-            layer_lora_weights = get_peft_model_state_dict(peft_model, state_dict=layer_weights)
-            for lora_module_name, lora_weight in layer_lora_weights.items():
-                key = f"{peft_prefix}.{lora_module_name}"
+            for lora_module_name, lora_weight in layer_weights.items():
+                if not re.search(r"\.(lora_[AB]|lora_embedding_[AB])\.", lora_module_name):
+                    continue
+                key = self._normalize_lora_weight_key(name, lora_module_name)
                 if isinstance(lora_weight, DTensor):
                     lora_weights[key] = lora_weight.full_tensor().detach().cpu()
                 else:
@@ -146,15 +166,37 @@ class FSDPVLLMShardingManager(BaseShardingManager):
         if not self.is_lora:
             model.load_weights(self._make_weight_iterator(actor_weights))
         else:
-            lora_int_id = int(time.time_ns() % 0x7FFFFFFF)
+            if not actor_weights:
+                raise RuntimeError("Collected empty LoRA weights from FSDP actor.")
+
+            llm_engine = self.inference_engine.llm_engine
+            for old_lora_id in list(llm_engine.list_loras()):
+                llm_engine.remove_lora(old_lora_id)
+
+            self._lora_sync_counter += 1
+            lora_int_id = self._lora_sync_counter
             lora_reqest = TensorLoRARequest(
                 lora_name=f"{lora_int_id}",
                 lora_int_id=lora_int_id,
-                lora_path="simon_lora_path",
+                lora_path="/simon-stub-path",
                 peft_config=asdict(peft_config),
                 lora_tensors=actor_weights,
             )
-            self.inference_engine.llm_engine.add_lora(lora_reqest)
+            added = llm_engine.add_lora(lora_reqest)
+            if added is False:
+                raise RuntimeError(f"vLLM failed to add LoRA adapter id={lora_int_id}.")
+            active_loras = list(llm_engine.list_loras())
+            if lora_int_id not in active_loras:
+                raise RuntimeError(f"vLLM LoRA id={lora_int_id} missing from active list {active_loras}.")
+
+            if self.tp_rank == 0:
+                lora_b_norm = sum(v.float().norm().item() for k, v in actor_weights.items() if "lora_B" in k)
+                sample_key = next(iter(actor_weights))
+                print(
+                    f"[FSDPVLLMShardingManager] Synced LoRA id={lora_int_id}, active={active_loras}, "
+                    f"tensors={len(actor_weights)}, lora_B_sum_norm={lora_b_norm:.4f}, sample_key={sample_key}",
+                    flush=True,
+                )
             print_gpu_memory_usage("After load LoRA weights in sharding manager")
 
         del actor_weights
