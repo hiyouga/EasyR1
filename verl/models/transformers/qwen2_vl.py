@@ -39,9 +39,13 @@ def get_rope_index(
     Gets the position ids for Qwen2-VL, it should be generated before sharding the sequence.
     The batch dim has been removed and the input_ids should be a 1D tensor representing a single example.
     https://github.com/huggingface/transformers/blob/v4.52.4/src/transformers/models/qwen2_5_vl/modeling_qwen2_5_vl.py#L1405
+
+    Qwen2.5-VL scales the temporal index of video tokens by `second_per_grid_t * tokens_per_second`, while Qwen2-VL
+    uses the plain temporal grid index. Only the Qwen2.5-VL processor has `second_per_grid_ts` in its input names.
     """
     spatial_merge_size = processor.image_processor.merge_size
     tokens_per_second = 2
+    use_absolute_time = "second_per_grid_ts" in getattr(processor, "model_input_names", [])
     image_token_id = processor.tokenizer.convert_tokens_to_ids("<|image_pad|>")
     video_token_id = processor.tokenizer.convert_tokens_to_ids("<|video_pad|>")
     vision_start_token_id = processor.tokenizer.convert_tokens_to_ids("<|vision_start|>")
@@ -106,7 +110,11 @@ def get_rope_index(
             llm_pos_ids_list.append(torch.arange(text_len).view(1, -1).expand(3, -1) + st_idx)
 
             t_index = torch.arange(llm_grid_t).view(-1, 1).expand(-1, llm_grid_h * llm_grid_w)
-            t_index = (t_index * second_per_grid_t * tokens_per_second).long().flatten()
+            if use_absolute_time:  # qwen2.5-vl
+                t_index = (t_index * second_per_grid_t * tokens_per_second).long().flatten()
+            else:  # qwen2-vl
+                t_index = t_index.flatten()
+
             h_index = torch.arange(llm_grid_h).view(1, -1, 1).expand(llm_grid_t, -1, llm_grid_w).flatten()
             w_index = torch.arange(llm_grid_w).view(1, 1, -1).expand(llm_grid_t, llm_grid_h, -1).flatten()
             llm_pos_ids_list.append(torch.stack([t_index, h_index, w_index]) + text_len + st_idx)
