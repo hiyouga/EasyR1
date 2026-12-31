@@ -57,6 +57,9 @@ class DataConfig:
     filter_overlong_prompts_workers: int = 16
 
     def post_init(self):
+        if self.min_pixels is not None and self.max_pixels is not None and self.min_pixels > self.max_pixels:
+            raise ValueError(f"data.min_pixels ({self.min_pixels}) must be <= data.max_pixels ({self.max_pixels}).")
+
         self.image_dir = get_abs_path(self.image_dir, prompt="Image directory")
         self.format_prompt = get_abs_path(self.format_prompt, prompt="Format prompt file")
         self.override_chat_template = get_abs_path(self.override_chat_template, prompt="Chat template file")
@@ -69,7 +72,7 @@ class AlgorithmConfig:
     lam: float = 1.0
     """lambda value for ppo gae advantage estimator"""
     adv_estimator: str = "grpo"
-    """advantage estimator, support `gae`, `grpo`, `reinforce_plus_plus`, `remax`, `rloo`"""
+    """advantage estimator, support `gae`, `grpo`, `grpo_passk`, `reinforce_plus_plus`, `remax`, `rloo`"""
     disable_kl: bool = False
     """disable reference model"""
     use_kl_loss: bool = False
@@ -104,14 +107,14 @@ class TrainerConfig:
     """project name for logger"""
     experiment_name: str = "demo"
     """experiment name for logger"""
-    logger: Tuple[str] = ("console", "wandb")
-    """logger type, support `console`, `mlflow`, `swanlab`, `tensorboard`, `wandb`"""
+    logger: Tuple[str, ...] = ("console", "wandb")
+    """logger type, support `console`, `file`, `mlflow`, `swanlab`, `tensorboard`, `wandb`"""
     nnodes: int = 1
     """number of nodes for training"""
     n_gpus_per_node: int = 8
     """number of gpus per node for training"""
     max_try_make_batch: int = 20
-    """max number of generations for online filtering, -1 means no limit"""
+    """max number of generations for online filtering, <= 0 means no limit"""
     critic_warmup: int = 0
     """critic warmup steps"""
     val_freq: int = -1

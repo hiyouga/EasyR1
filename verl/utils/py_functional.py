@@ -120,12 +120,14 @@ def convert_dict_to_str(data: dict[str, Any]) -> str:
     return yaml.dump(data, indent=2)
 
 
-def get_abs_path(path: str, prompt: str = "File") -> Optional[str]:
-    if path is not None:
-        if os.path.exists(path):  # ray job uses absolute path
-            return os.path.abspath(path)
-        else:
-            print(f"{prompt} {path} not found.")
+def get_abs_path(path: Optional[str], prompt: str = "File") -> Optional[str]:
+    if path is None:
+        return None
+
+    if not os.path.exists(path):
+        raise FileNotFoundError(f"{prompt} {path} not found.")
+
+    return os.path.abspath(path)
 
 
 @contextmanager

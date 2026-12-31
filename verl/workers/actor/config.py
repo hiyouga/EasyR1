@@ -113,7 +113,7 @@ class ActorConfig:
     loss_avg_mode: str = "token"
     """loss average mode: `token`, `seq`"""
     loss_type: str = "default"
-    """loss type: `default`, `gspo`, `cispo`"""
+    """loss type: `default`, `gspo`, `gspo_token`, `cispo`, `sapo`"""
     ppo_epochs: int = 1
     """number of ppo epochs for each rollout batch"""
     padding_free: bool = True
@@ -138,6 +138,20 @@ class ActorConfig:
     use_kl_loss: bool = field(default=False, init=False)
     kl_penalty: str = field(default="kl", init=False)
     kl_coef: float = field(default=0.0, init=False)
+
+    def post_init(self):
+        valid_loss_types = ("default", "gspo", "gspo_token", "cispo", "sapo")
+        if self.loss_type not in valid_loss_types:
+            raise ValueError(f"worker.actor.loss_type must be one of {valid_loss_types}, got {self.loss_type!r}.")
+
+        if self.loss_avg_mode not in ("token", "seq"):
+            raise ValueError(f"worker.actor.loss_avg_mode must be `token` or `seq`, got {self.loss_avg_mode!r}.")
+
+        if self.tau_positive <= 0 or self.tau_negative <= 0:
+            raise ValueError(
+                f"worker.actor.tau_positive and tau_negative must be positive, "
+                f"got tau_positive={self.tau_positive}, tau_negative={self.tau_negative}."
+            )
 
 
 @dataclass
