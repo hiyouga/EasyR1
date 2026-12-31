@@ -137,12 +137,27 @@ class FlopsCounter:
         v_size = num_key_value_heads * head_dim
 
         # non-attn per layer parm
-        # gate + moe export
+        # Top-k routed experts and router, plus Qwen2's shared MLP and scalar gate.
         moe_mlp_N = hidden_size * moe_topk * moe_intermediate_size * 3 + hidden_size * num_experts
+        shared_size = getattr(config, "shared_expert_intermediate_size", 0)
+        if shared_size:
+            moe_mlp_N += hidden_size * (3 * shared_size + 1)
+
+        sparse_step = getattr(config, "decoder_sparse_step", 1)
+        mlp_only_layers = getattr(config, "mlp_only_layers", [])
+        moe_layers = sum(
+            1
+            for layer in range(num_hidden_layers)
+            if num_experts > 0 and (layer + 1) % sparse_step == 0 and layer not in mlp_only_layers
+        )
+        mlp_N = moe_mlp_N * moe_layers
+        if moe_layers < num_hidden_layers:
+            mlp_N += (num_hidden_layers - moe_layers) * hidden_size * config.intermediate_size * 3
+
         attn_linear_N = hidden_size * (q_size + k_size + v_size + num_attention_heads * head_dim)
         emd_and_lm_head_N = vocab_size * hidden_size * 2
         # non-attn all_layer parm
-        dense_N = (moe_mlp_N + attn_linear_N) * num_hidden_layers + emd_and_lm_head_N
+        dense_N = mlp_N + attn_linear_N * num_hidden_layers + emd_and_lm_head_N
         # non-attn all_layer & all_token fwd & bwd flops
         dense_N_flops = 6 * dense_N * tokens_sum
 
