@@ -114,8 +114,8 @@ def normalize_final_answer(final_answer: str) -> str:
     final_answer = re.sub(r"(sqrt)([^{])", "sqrt{\\2}", final_answer)
     final_answer = final_answer.replace("$", "")
 
-    # Normalize numbers
-    if final_answer.replace(",", "").isdigit():
+    # Only strip thousands separators, not commas between distinct answers.
+    if re.fullmatch(r"[+-]?\d{1,3}(?:,\d{3})+(?:\.\d+)?", final_answer):
         final_answer = final_answer.replace(",", "")
 
     return final_answer.strip()
