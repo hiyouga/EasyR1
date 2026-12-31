@@ -172,6 +172,11 @@ def compute_gae_advantage_return(
     return advantages, returns
 
 
+def _group_keys(index):
+    # Tensor scalars hash by identity, so repeated prompt IDs need value-based keys.
+    return index.tolist() if isinstance(index, torch.Tensor) else index
+
+
 @register_adv_estimator(AdvantageEstimator.GRPO)
 def compute_grpo_outcome_advantage(
     token_level_rewards: torch.Tensor, response_mask: torch.Tensor, index: torch.Tensor, eps: float = 1e-6, **kwargs
@@ -196,6 +201,7 @@ def compute_grpo_outcome_advantage(
             shape: (bs, response_length)
 
     """
+    index = _group_keys(index)
     scores = token_level_rewards.sum(dim=-1)
     id2score = defaultdict(list)
     id2mean, id2std = {}, {}
@@ -243,6 +249,7 @@ def compute_grpo_passk_outcome_advantage(
             shape: (bs, response_length)
 
     """
+    index = _group_keys(index)
     scores = token_level_rewards.sum(dim=-1)
     advantages = torch.zeros_like(scores)
     id2score = defaultdict(list)
@@ -287,6 +294,7 @@ def compute_rloo_outcome_advantage(
             shape: (bs, response_length)
 
     """
+    index = _group_keys(index)
     scores = token_level_rewards.sum(dim=-1)
 
     id2score = defaultdict(list)
