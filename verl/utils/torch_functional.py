@@ -282,11 +282,11 @@ class AnyPrecisionAdamW(torch.optim.Optimizer):
             betas (Tuple[float, float], optional): coefficients used for computing
                 running averages of gradient and its square (default: (0.9, 0.999))
             eps (float, optional): term added to the denominator to improve numerical stability (default: 1e-8)
-            weight_decay (float, optional): weight decay coefficient (default: 1e-2)
+            weight_decay (float, optional): weight decay coefficient (default: 0.0)
 
             # Any Precision specific
             use_kahan_summation = creates auxiliary buffer to ensure high precision
-            model param updates (default: False)
+            model param updates (default: True)
             momentum_dtype = dtype for momentum  (default: bfloat16)
             variance_dtype = dtype for uncentered variance (default: bfloat16)
             compensation_buffer_dtype = dtype for Kahan summation buffer (default: bfloat16)
@@ -294,7 +294,7 @@ class AnyPrecisionAdamW(torch.optim.Optimizer):
             # Usage
             This optimizer implements optimizer states, and Kahan summation
             for high precision updates, all in user controlled dtypes.
-            Defaults are variance in BF16, Momentum in FP32.
+            Defaults are variance and momentum in BF16.
             This can be run in FSDP mixed precision, amp, or full precision,
             depending on what training pipeline you wish to work with.
 
