@@ -539,11 +539,7 @@ class RayPPOTrainer:
                     for uid, avg_score in uid2mean.items()
                     if avg_score > self.config.algorithm.filter_low and avg_score < self.config.algorithm.filter_high
                 ]
-                kept_sample_idxs = [idx for idx, uid in enumerate(uids) if uid in kept_uids]
-                if len(kept_sample_idxs) == 0:
-                    raise RuntimeError("No sample is kept after filtering. Please check your data.")
-
-                new_batch = new_batch[kept_sample_idxs]
+                new_batch = new_batch[np.isin(uids, kept_uids)]
 
             batch = DataProto.concat([batch, new_batch]) if batch is not None else new_batch
             current_batch_size = len(batch) // self.config.worker.rollout.n
